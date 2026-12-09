@@ -1,0 +1,86 @@
+services:
+  db:
+    profiles: ["docker-db"]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-vehicle_analytics}
+      POSTGRES_USER: ${POSTGRES_USER:-va_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_this_local_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/sql/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mediamtx:
+    image: bluenviron/mediamtx:1.11.3
+    ports:
+      - "8554:8554"
+      - "8888:8888"
+    volumes:
+      - ./config/mediamtx.yml:/mediamtx.yml:ro
+
+  api:
+    build:
+      context: ./backend
+    environment:
+      DATABASE_URL: "${DATABASE_URL:?Set DATABASE_URL in .env}"
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:5173}
+    ports:
+      - "${API_PORT:-8000}:8000"
+
+  dashboard:
+    build:
+      context: ./frontend
+      args:
+        VITE_DASHBOARD_REFRESH_MS: ${DASHBOARD_REFRESH_MS:-3000}
+    depends_on:
+      - api
+    ports:
+      - "3000:80"
+
+  publisher:
+    profiles: ["ingestion"]
+    build:
+      context: ./docker/publisher
+    environment:
+      VIDEO_FILE: ${VIDEO_FILE:-/videos/traffic.mp4}
+      RTSP_PUBLISH_URL: rtsp://mediamtx:8554/traffic
+    volumes:
+      - ./ingestion/sample_videos:/videos:ro
+    depends_on:
+      - mediamtx
+
+  inference:
+    profiles: ["vision"]
+    build:
+      context: ./inference
+    environment:
+      DATABASE_EVENT_URL: http://api:8000/api/events
+      RTSP_INPUT_URL: ${RTSP_INPUT_URL:-rtsp://mediamtx:8554/traffic}
+      OPENCV_FFMPEG_CAPTURE_OPTIONS: "rtsp_transport;tcp"
+      SOURCE_ID: ${SOURCE_ID:-camera-1}
+      PIPELINE_SESSION_ID: ${PIPELINE_SESSION_ID:-local-cpu-dev}
+      LINE_ID: ${LINE_ID:-main-line}
+      LINE_X1: ${LINE_X1:-0.10}
+      LINE_Y1: ${LINE_Y1:-0.65}
+      LINE_X2: ${LINE_X2:-0.90}
+      LINE_Y2: ${LINE_Y2:-0.65}
+      LINE_POSITIVE_DIRECTION: ${LINE_POSITIVE_DIRECTION:-out}
+      PRIMARY_MODEL_PATH: ${PRIMARY_MODEL_PATH:-/models/vehicle-detector.onnx}
+      COLOR_MODEL_PATH: ${COLOR_MODEL_PATH:-/models/vehicle-color.onnx}
+      COLOR_LABELS: ${COLOR_LABELS:-beige,black,blue,brown,gold,green,grey,orange,pink,purple,red,silver,white,yellow}
+      COLOR_CONFIDENCE_THRESHOLD: ${COLOR_CONFIDENCE_THRESHOLD:-0.30}
+      DETECTION_CONFIDENCE_THRESHOLD: ${DETECTION_CONFIDENCE_THRESHOLD:-0.35}
+      DETECTION_INPUT_SIZE: ${DETECTION_INPUT_SIZE:-640}
+    volumes:
+      - ./models:/models:ro
+    depends_on:
+      - mediamtx
+      - api
+
+volumes:
+  postgres_data:
